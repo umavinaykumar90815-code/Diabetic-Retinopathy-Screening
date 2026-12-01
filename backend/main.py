@@ -28,11 +28,11 @@ from report_generator import generate_clinical_pdf
 from safety_engine import FundusPreprocessor, FundusQualityGate
 from simulink_capacity_model import RuralCapacityTwin
 
-
 APP_VERSION = "3.0.0"
 MAX_UPLOAD_BYTES = 12 * 1024 * 1024
 MAX_IMAGE_PIXELS = 40_000_000
 TARGET_SIZE = 380
+
 BASE_DIR = Path(__file__).resolve().parent
 CLASSIFIER_WEIGHTS = Path(
     os.getenv("DR_CLASSIFIER_WEIGHTS", str(BASE_DIR / "models" / "icdr_efficientnet_b4.pt"))
@@ -41,6 +41,7 @@ SEGMENTATION_WEIGHTS = Path(
     os.getenv("DR_SEGMENTATION_WEIGHTS", str(BASE_DIR / "models" / "lesion_unet.pt"))
 )
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
 QUALITY_GATE = FundusQualityGate(
     blur_threshold=100.0,
     illumination_range=(35.0, 220.0),
@@ -191,11 +192,17 @@ class LesionUNet(nn.Module):
         level2 = self.enc2(self.pool(level1))
         level3 = self.enc3(self.pool(level2))
         bottom = self.bottleneck(self.pool(level3))
-        decoded = functional.interpolate(bottom, size=level3.shape[-2:], mode="bilinear", align_corners=False)
+        decoded = functional.interpolate(
+            bottom, size=level3.shape[-2:], mode="bilinear", align_corners=False
+        )
         decoded = self.dec3(torch.cat((decoded, level3), dim=1))
-        decoded = functional.interpolate(decoded, size=level2.shape[-2:], mode="bilinear", align_corners=False)
+        decoded = functional.interpolate(
+            decoded, size=level2.shape[-2:], mode="bilinear", align_corners=False
+        )
         decoded = self.dec2(torch.cat((decoded, level2), dim=1))
-        decoded = functional.interpolate(decoded, size=level1.shape[-2:], mode="bilinear", align_corners=False)
+        decoded = functional.interpolate(
+            decoded, size=level1.shape[-2:], mode="bilinear", align_corners=False
+        )
         decoded = self.dec1(torch.cat((decoded, level1), dim=1))
         return self.output(decoded)
 
@@ -253,6 +260,7 @@ class GradCAMPlusPlus:
                 target_class = int(probabilities.argmax(dim=1).item())
             score = torch.log(probabilities[0, target_class].clamp_min(1e-8))
             severity = outputs["severity_score"]
+
             first_score_derivative = torch.autograd.grad(
                 score, severity, create_graph=True, retain_graph=True
             )[0][0, 0]
@@ -262,22 +270,19 @@ class GradCAMPlusPlus:
             third_score_derivative = torch.autograd.grad(
                 second_score_derivative, severity, retain_graph=True
             )[0][0, 0]
+
             concepts = outputs["concept_probabilities"][0]
             concept_weights = self.model.concept_head.weight
             severity_weights = self.model.severity_head.weight[0]
 
             first_concept_derivative = concepts * (1.0 - concepts)
-            second_concept_derivative = (
-                first_concept_derivative * (1.0 - 2.0 * concepts)
+            second_concept_derivative = first_concept_derivative * (1.0 - 2.0 * concepts)
+            third_concept_derivative = first_concept_derivative * (
+                1.0 - 6.0 * concepts + 6.0 * concepts.square()
             )
-            third_concept_derivative = (
-                first_concept_derivative
-                * (1.0 - 6.0 * concepts + 6.0 * concepts.square())
-            )
+
             severity_first = (
-                severity_weights[:, None]
-                * first_concept_derivative[:, None]
-                * concept_weights
+                severity_weights[:, None] * first_concept_derivative[:, None] * concept_weights
             ).sum(dim=0)
             severity_second = (
                 severity_weights[:, None]
@@ -289,6 +294,7 @@ class GradCAMPlusPlus:
                 * third_concept_derivative[:, None]
                 * concept_weights.pow(3)
             ).sum(dim=0)
+
             score_first = first_score_derivative * severity_first
             score_second = (
                 second_score_derivative * severity_first.square()
@@ -300,31 +306,29 @@ class GradCAMPlusPlus:
                 + first_score_derivative * severity_third
             )
 
-        activation_map = activations[0].detach()
-        height, width = activation_map.shape[-2:]
-        pooled_pixel_count = height * width
-        first_derivative = (
-            score_first / pooled_pixel_count
-        )[:, None, None].expand_as(activation_map)
-        second_derivative = (
-            score_second / pooled_pixel_count**2
-        )[:, None, None].expand_as(activation_map)
-        third_derivative = (
-            score_third / pooled_pixel_count**3
-        )[:, None, None].expand_as(activation_map)
-        activation_sum = activation_map.sum(dim=(1, 2), keepdim=True)
-        denominator = (
-            2.0 * second_derivative
-            + activation_sum * third_derivative
-            + 1e-7
-        )
-        alpha = torch.where(
-            first_derivative != 0,
-            second_derivative / denominator,
-            torch.zeros_like(first_derivative),
-        )
-        channel_weights = (alpha * torch.relu(first_derivative)).sum(dim=(1, 2))
-        cam = torch.relu((channel_weights[:, None, None] * activation_map).sum(dim=0))
+            activation_map = activations[0].detach()
+            height, width = activation_map.shape[-2:]
+            pooled_pixel_count = height * width
+            first_derivative = (score_first / pooled_pixel_count)[:, None, None].expand_as(
+                activation_map
+            )
+            second_derivative = (score_second / pooled_pixel_count**2)[:, None, None].expand_as(
+                activation_map
+            )
+            third_derivative = (score_third / pooled_pixel_count**3)[:, None, None].expand_as(
+                activation_map
+            )
+
+            activation_sum = activation_map.sum(dim=(1, 2), keepdim=True)
+            denominator = 2.0 * second_derivative + activation_sum * third_derivative + 1e-7
+            alpha = torch.where(
+                first_derivative != 0,
+                second_derivative / denominator,
+                torch.zeros_like(first_derivative),
+            )
+            channel_weights = (alpha * torch.relu(first_derivative)).sum(dim=(1, 2))
+            cam = torch.relu((channel_weights[:, None, None] * activation_map).sum(dim=0))
+
         cam_array = cam.detach().cpu().numpy()
         cam_array = cv2.resize(cam_array, (TARGET_SIZE, TARGET_SIZE))
         minimum, maximum = float(cam_array.min()), float(cam_array.max())
@@ -332,6 +336,7 @@ class GradCAMPlusPlus:
             cam_array = (cam_array - minimum) / (maximum - minimum)
         else:
             cam_array = np.zeros_like(cam_array)
+
         stats = {
             "activation_tensor_shape": list(activations.shape),
             "saliency_peak_intensity": float(cam_array.max()),
@@ -362,19 +367,23 @@ app = FastAPI(
     ),
 )
 
+default_origins = (
+    "http://localhost:5173,"
+    "http://127.0.0.1:5173,"
+    "https://diabetic-retinopathy-screening-silk.vercel.app"
+)
 cors_origins = [
-    origin.strip()
-    for origin in os.getenv(
-        "DR_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
-    ).split(",")
+    origin.strip().rstrip("/")
+    for origin in os.getenv("DR_CORS_ORIGINS", default_origins).split(",")
     if origin.strip()
 ]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
+    allow_origin_regex=r"https://.*\.vercel\.app",
     allow_credentials=False,
-    allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
 )
 
 
@@ -429,9 +438,7 @@ def _inference_tensor(image: np.ndarray) -> torch.Tensor:
     rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
     tensor = torch.from_numpy(rgb.copy()).permute(2, 0, 1).float().div_(255.0)
     mean = torch.tensor((0.485, 0.456, 0.406), dtype=tensor.dtype)[:, None, None]
-    standard_deviation = torch.tensor(
-        (0.229, 0.224, 0.225), dtype=tensor.dtype
-    )[:, None, None]
+    standard_deviation = torch.tensor((0.229, 0.224, 0.225), dtype=tensor.dtype)[:, None, None]
     return ((tensor - mean) / standard_deviation).unsqueeze(0).to(DEVICE)
 
 
@@ -491,6 +498,7 @@ def _make_fhir_bundle(
         patient["identifier"].append(
             {"system": "https://healthid.ndhm.gov.in", "value": abha_id}
         )
+
     recorded_at = datetime.now(timezone.utc).isoformat()
     grade_name = ICDR_MAPPING[grade]["grade_name"]
     observation = {
@@ -526,6 +534,7 @@ def _make_fhir_bundle(
             }
         ],
     }
+
     diagnostic_report: dict[str, Any] = {
         "resourceType": "DiagnosticReport",
         "id": report_uuid,
@@ -571,23 +580,15 @@ def _make_fhir_bundle(
                 ]
             }
         ]
+
     return {
         "resourceType": "Bundle",
         "type": "collection",
         "timestamp": recorded_at,
         "entry": [
-            {
-                "fullUrl": f"urn:uuid:{patient_uuid}",
-                "resource": patient,
-            },
-            {
-                "fullUrl": f"urn:uuid:{observation_uuid}",
-                "resource": observation,
-            },
-            {
-                "fullUrl": f"urn:uuid:{report_uuid}",
-                "resource": diagnostic_report,
-            },
+            {"fullUrl": f"urn:uuid:{patient_uuid}", "resource": patient},
+            {"fullUrl": f"urn:uuid:{observation_uuid}", "resource": observation},
+            {"fullUrl": f"urn:uuid:{report_uuid}", "resource": diagnostic_report},
         ],
     }
 
@@ -595,21 +596,25 @@ def _make_fhir_bundle(
 def _run_model(image: np.ndarray) -> dict[str, Any]:
     if CLASSIFIER_MODEL is None or CAM_ENGINE is None:
         raise RuntimeError("The classifier is unavailable.")
+
     enhanced = PREPROCESSOR.enhance_clahe(image)
     processed = PREPROCESSOR.crop_circular_fov(enhanced, TARGET_SIZE)
     tensor = _inference_tensor(processed)
+
     with INFERENCE_LOCK:
         with torch.inference_mode():
             outputs = CLASSIFIER_MODEL(tensor)
-            probabilities = outputs["probabilities"][0].detach().cpu().numpy()
+        probabilities = outputs["probabilities"][0].detach().cpu().numpy()
         grade = int(np.argmax(probabilities))
         cam, cam_stats = CAM_ENGINE.generate(tensor, grade)
+
     heatmap = cv2.applyColorMap(np.uint8(np.clip(cam, 0, 1) * 255), cv2.COLORMAP_JET)
     concepts = _concept_outputs(outputs)
     entropy = float(-np.sum(probabilities * np.log(np.clip(probabilities, 1e-12, 1.0))))
     confidence = float(probabilities[grade])
     masks = _segmentation_overlays(tensor)
     safe_patient_id = "PHC-UNSPECIFIED"
+
     return {
         "success": True,
         "status": "PASS",
@@ -669,6 +674,7 @@ def _make_debug_result(image: np.ndarray) -> dict[str, Any]:
     }
     if quality["status"] == "REJECT":
         return result
+
     if CLASSIFIER_MODEL is None or CAM_ENGINE is None:
         result["stage_2_neural_inference_math"] = {
             "inference_status": "unavailable",
@@ -686,15 +692,15 @@ def _make_debug_result(image: np.ndarray) -> dict[str, Any]:
     enhanced = PREPROCESSOR.enhance_clahe(image)
     processed = PREPROCESSOR.crop_circular_fov(enhanced, TARGET_SIZE)
     tensor = _inference_tensor(processed)
+
     with INFERENCE_LOCK:
         with torch.inference_mode():
             outputs = CLASSIFIER_MODEL(tensor)
-            probabilities = outputs["probabilities"][0].detach().cpu().numpy()
+        probabilities = outputs["probabilities"][0].detach().cpu().numpy()
         grade = int(np.argmax(probabilities))
-        entropy = float(
-            -np.sum(probabilities * np.log(np.clip(probabilities, 1e-12, 1.0)))
-        )
+        entropy = float(-np.sum(probabilities * np.log(np.clip(probabilities, 1e-12, 1.0))))
         _, cam_stats = CAM_ENGINE.generate(tensor, grade)
+
     result["stage_2_neural_inference_math"] = {
         "backbone": "EfficientNet-B4; locally trained checkpoint required",
         "class_probabilities_icdr_0_to_4": {
@@ -757,6 +763,7 @@ async def screen_fundus_image(
     contents = await file.read(MAX_UPLOAD_BYTES + 1)
     image = await run_in_threadpool(_decode_fundus, contents)
     quality_result = await run_in_threadpool(QUALITY_GATE.evaluate, image)
+
     if quality_result["status"] == "REJECT":
         return {
             "success": False,
@@ -766,6 +773,7 @@ async def screen_fundus_image(
             "feedback": quality_result["feedback"],
             "failed_checks": quality_result["failed_checks"],
         }
+
     if CLASSIFIER_MODEL is None:
         raise HTTPException(
             status_code=503,
