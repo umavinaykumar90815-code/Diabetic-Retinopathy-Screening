@@ -1,153 +1,200 @@
-import io
-from reportlab.lib.pagesizes import letter
-from reportlab.lib import colors
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from __future__ import annotations
 
-def generate_clinical_pdf(report_data: dict) -> io.BytesIO:
-    """
-    Constructs an ABDM/FHIR-compliant 1-page clinical tele-ophthalmology referral summary.
-    """
+import html
+import io
+from typing import Any
+
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import letter
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.platypus import (
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
+
+
+def _safe(value: Any) -> str:
+    return html.escape(str(value if value is not None else "Not provided"))
+
+
+def generate_clinical_pdf(report_data: dict[str, Any]) -> io.BytesIO:
+    """Create a one-page, locally generated referral summary (not an ABDM certification)."""
     buffer = io.BytesIO()
-    doc = SimpleDocTemplate(
+    document = SimpleDocTemplate(
         buffer,
         pagesize=letter,
-        rightMargin=36,
-        leftMargin=36,
-        topMargin=36,
-        bottomMargin=36
+        rightMargin=32,
+        leftMargin=32,
+        topMargin=28,
+        bottomMargin=28,
+        title="Diabetic Retinopathy Screening Referral Summary",
+        author="Rural PHC Screening Support",
     )
-
-    story = []
     styles = getSampleStyleSheet()
-
-    title_style = ParagraphStyle(
-        'DocTitle',
-        parent=styles['Heading1'],
-        fontSize=16,
-        leading=20,
-        textColor=colors.HexColor('#0F172A'),
-        fontName='Helvetica-Bold'
+    title = ParagraphStyle(
+        "ClinicalTitle",
+        parent=styles["Title"],
+        fontSize=13,
+        leading=16,
+        alignment=1,
+        textColor=colors.HexColor("#0F172A"),
+        spaceAfter=2,
     )
-    subtitle_style = ParagraphStyle(
-        'DocSub',
-        parent=styles['Normal'],
+    subtitle = ParagraphStyle(
+        "ClinicalSubtitle",
+        parent=styles["Normal"],
+        fontSize=8,
+        leading=10,
+        alignment=1,
+        textColor=colors.HexColor("#475569"),
+    )
+    heading = ParagraphStyle(
+        "ClinicalSection",
+        parent=styles["Heading2"],
         fontSize=9,
-        leading=12,
-        textColor=colors.HexColor('#64748B')
+        leading=11,
+        textColor=colors.HexColor("#0F766E"),
+        spaceBefore=5,
+        spaceAfter=4,
     )
-    section_heading = ParagraphStyle(
-        'SecHead',
-        parent=styles['Heading2'],
-        fontSize=12,
-        leading=15,
-        textColor=colors.HexColor('#0F766E'),
-        fontName='Helvetica-Bold',
-        spaceAfter=6
-    )
-    body_style = ParagraphStyle(
-        'Body',
-        parent=styles['Normal'],
-        fontSize=9,
-        leading=13,
-        textColor=colors.HexColor('#334155')
+    body = ParagraphStyle(
+        "ClinicalBody",
+        parent=styles["Normal"],
+        fontSize=7.5,
+        leading=9.5,
+        textColor=colors.HexColor("#1E293B"),
     )
 
-    header_data = [
-        [Paragraph("<b>NATIONAL HEALTH AUTHORITY — AYUSHMAN BHARAT DIGITAL MISSION (ABDM)</b><br/>Rural Tele-Ophthalmology Clinical Decision Support Summary", title_style)]
+    story: list[Any] = [
+        Paragraph("DIABETIC RETINOPATHY SCREENING — REFERRAL SUMMARY", title),
+        Paragraph(
+            "Primary Health Centre decision support · For review and signature by a qualified clinician",
+            subtitle,
+        ),
+        Spacer(1, 8),
     ]
-    t_header = Table(header_data, colWidths=[540])
-    t_header.setStyle(TableStyle([
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
-        ('LINEBELOW', (0, 0), (-1, -1), 1.5, colors.HexColor('#0F766E')),
-    ]))
-    story.append(t_header)
-    story.append(Spacer(1, 12))
-
-    patient_info = [
+    patient_rows = [
         [
-            Paragraph("<b>Patient ID:</b> " + str(report_data.get('patient_id', 'ANON-001')), body_style),
-            Paragraph("<b>ABHA Address:</b> " + str(report_data.get('abha_id', '91-4402-1190-8821')), body_style)
+            Paragraph(f"<b>Patient ID:</b> {_safe(report_data.get('patient_id'))}", body),
+            Paragraph(f"<b>ABHA ID:</b> {_safe(report_data.get('abha_id'))}", body),
         ],
         [
-            Paragraph("<b>Encounter Facility:</b> Rural Primary Health Centre (PHC)", body_style),
-            Paragraph("<b>Triage Standard:</b> ICDR 5-Stage Classification", body_style)
-        ]
+            Paragraph(f"<b>Screening date:</b> {_safe(report_data.get('screening_date'))}", body),
+            Paragraph("<b>Classification:</b> ICDR 5-stage", body),
+        ],
     ]
-    t_patient = Table(patient_info, colWidths=[270, 270])
-    t_patient.setStyle(TableStyle([
-        ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor('#F8FAFC')),
-        ('PADDING', (0, 0), (-1, -1), 6),
-        ('BOX', (0, 0), (-1, -1), 0.5, colors.HexColor('#E2E8F0')),
-    ]))
-    story.append(t_patient)
-    story.append(Spacer(1, 14))
+    patient_table = Table(patient_rows, colWidths=[270, 270])
+    patient_table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F1F5F9")),
+                ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+                ("INNERGRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#CBD5E1")),
+                ("PADDING", (0, 0), (-1, -1), 5),
+            ]
+        )
+    )
+    story.extend([patient_table, Paragraph("Screening result", heading)])
 
-    story.append(Paragraph("Clinical Screening Verdict", section_heading))
-    diag = report_data.get('details', {})
-    verdict_data = [
-        [Paragraph("<b>Assessed Severity:</b>", body_style), Paragraph(f"<b><font color='{diag.get('color_code', '#000')}'>{diag.get('grade_name', 'Unknown')}</font></b>", body_style)],
-        [Paragraph("<b>AI Confidence:</b>", body_style), Paragraph(f"{round(report_data.get('confidence', 0.0) * 100, 1)}%", body_style)],
-        [Paragraph("<b>Referral Urgency:</b>", body_style), Paragraph(str(diag.get('urgency', 'Routine')), body_style)],
-        [Paragraph("<b>Clinical Action:</b>", body_style), Paragraph(str(diag.get('action', 'Rescreen in 12 months')), body_style)],
-    ]
-    t_verdict = Table(verdict_data, colWidths=[140, 400])
-    t_verdict.setStyle(TableStyle([
-        ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#CBD5E1')),
-        ('PADDING', (0, 0), (-1, -1), 5),
-        ('BACKGROUND', (0, 0), (0, -1), colors.HexColor('#F1F5F9')),
-    ]))
-    story.append(t_verdict)
-    story.append(Spacer(1, 14))
-
-    story.append(Paragraph("Explainable AI Biomarkers (Concept Bottleneck)", section_heading))
-    bio_rows = [["Biomarker Concept", "Status", "Attribution Score", "Retinal Quadrant"]]
-    for bio in report_data.get('biomarker_attribution', []):
-        bio_rows.append([
-            str(bio.get('biomarker')),
-            "Detected" if bio.get('detected') else "Absent",
-            f"{int(bio.get('confidence', 0)*100)}%",
-            str(bio.get('quadrant', 'None'))
-        ])
-    t_bio = Table(bio_rows, colWidths=[180, 80, 110, 170])
-    t_bio.setStyle(TableStyle([
-        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#0F766E')),
-        ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
-        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-        ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#CBD5E1')),
-        ('PADDING', (0, 0), (-1, -1), 5),
-        ('FONTSIZE', (0, 0), (-1, -1), 8),
-    ]))
-    story.append(t_bio)
-    story.append(Spacer(1, 14))
-
-    story.append(Paragraph("Pre-Flight Image Quality Audit", section_heading))
-    metrics = report_data.get('quality_metrics', {})
-    q_data = [
+    details = report_data.get("details") or {}
+    verdict_rows = [
         [
-            Paragraph(f"<b>Sharpness (Laplacian):</b> {metrics.get('sharpness', 'N/A')}", body_style),
-            Paragraph(f"<b>Illumination:</b> {metrics.get('mean_intensity', 'N/A')}", body_style),
-            Paragraph(f"<b>Contrast:</b> {metrics.get('contrast', 'N/A')}", body_style)
-        ]
-    ]
-    t_q = Table(q_data, colWidths=[180, 180, 180])
-    t_q.setStyle(TableStyle([
-        ('BOX', (0, 0), (-1, -1), 0.5, colors.HexColor('#E2E8F0')),
-        ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor('#F8FAFC')),
-        ('PADDING', (0, 0), (-1, -1), 5),
-    ]))
-    story.append(t_q)
-    story.append(Spacer(1, 20))
-
-    sign_data = [
+            Paragraph("<b>Grade</b>", body),
+            Paragraph(_safe(details.get("grade_name")), body),
+            Paragraph("<b>Model score</b>", body),
+            Paragraph(f"{float(report_data.get('confidence', 0)) * 100:.1f}%", body),
+        ],
         [
-            Paragraph("<b>Community Health Worker (ASHA):</b> Verified Capture", subtitle_style),
-            Paragraph("<b>District Hospital Ophthalmologist:</b> ___________________________", subtitle_style)
+            Paragraph("<b>Urgency</b>", body),
+            Paragraph(_safe(details.get("urgency")), body),
+            Paragraph("<b>Suggested action</b>", body),
+            Paragraph(_safe(details.get("action")), body),
+        ],
+    ]
+    verdict = Table(verdict_rows, colWidths=[68, 146, 78, 248])
+    verdict.setStyle(
+        TableStyle(
+            [
+                ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#CBD5E1")),
+                ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#F1F5F9")),
+                ("BACKGROUND", (2, 0), (2, -1), colors.HexColor("#F1F5F9")),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("PADDING", (0, 0), (-1, -1), 4),
+            ]
+        )
+    )
+    story.extend([verdict, Paragraph("Model-attributed concepts (not a clinical diagnosis)", heading)])
+
+    biomarkers = report_data.get("biomarker_attribution") or []
+    concept_rows = [["Concept", "Model output", "Score", "Dominant quadrant"]]
+    for item in biomarkers[:5]:
+        concept_rows.append(
+            [
+                _safe(item.get("biomarker")),
+                "Above threshold" if item.get("detected") else "Below threshold",
+                f"{float(item.get('confidence', 0)) * 100:.1f}%",
+                _safe(item.get("quadrant")),
+            ]
+        )
+    if len(concept_rows) == 1:
+        concept_rows.append(["No trained concept output", "Not available", "N/A", "N/A"])
+    concept_table = Table(concept_rows, colWidths=[190, 120, 70, 160], repeatRows=1)
+    concept_table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0F766E")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#CBD5E1")),
+                ("FONTSIZE", (0, 0), (-1, -1), 7),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("PADDING", (0, 0), (-1, -1), 4),
+            ]
+        )
+    )
+    story.extend([concept_table, Paragraph("Image quality audit", heading)])
+
+    quality = report_data.get("quality_metrics") or {}
+    quality_rows = [
+        [
+            Paragraph(f"<b>Laplacian variance:</b> {_safe(quality.get('sharpness'))}", body),
+            Paragraph(f"<b>Mean illumination:</b> {_safe(quality.get('mean_intensity'))}", body),
+            Paragraph(f"<b>RMS contrast:</b> {_safe(quality.get('contrast'))}", body),
         ]
     ]
-    t_sign = Table(sign_data, colWidths=[270, 270])
-    story.append(t_sign)
-
-    doc.build(story)
+    quality_table = Table(quality_rows, colWidths=[180, 180, 180])
+    quality_table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
+                ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+                ("PADDING", (0, 0), (-1, -1), 5),
+            ]
+        )
+    )
+    story.extend(
+        [
+            quality_table,
+            Spacer(1, 8),
+            Paragraph(
+                "<b>Important:</b> This prototype output is not a diagnosis and has not been "
+                "clinically validated or certified for ABDM/FHIR interoperability. A qualified "
+                "ophthalmologist must interpret the image and make referral decisions.",
+                body,
+            ),
+            Spacer(1, 15),
+            Table(
+                [[
+                    Paragraph("<b>ASHA / health worker:</b> __________________________", body),
+                    Paragraph("<b>Ophthalmologist:</b> ______________________________", body),
+                ]],
+                colWidths=[270, 270],
+            ),
+        ]
+    )
+    document.build(story)
     buffer.seek(0)
     return buffer

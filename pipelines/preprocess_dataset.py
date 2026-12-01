@@ -1,41 +1,86 @@
-import os
-import glob
-import cv2
+from __future__ import annotations
+
+import argparse
 import sys
+from pathlib import Path
 
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "backend")))
-from safety_engine import FundusQualityGate, FundusPreprocessor
+import cv2
 
-RAW_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "data", "raw", "train_images"))
-OUT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "data", "processed"))
+BACKEND_DIR = Path(__file__).resolve().parents[1] / "backend"
+sys.path.insert(0, str(BACKEND_DIR))
 
-def batch_preprocess(target_size: int = 380):
-    os.makedirs(OUT_DIR, exist_ok=True)
-    gate = FundusQualityGate(blur_threshold=100.0, min_contrast=25.0)
-    prep = FundusPreprocessor()
+from safety_engine import FundusPreprocessor, FundusQualityGate  # noqa: E402
 
-    image_paths = glob.glob(os.path.join(RAW_DIR, "*.*"))
-    passed, rejected = 0, 0
 
-    for img_path in image_paths:
-        img = cv2.imread(img_path)
-        if img is None:
+ROOT_DIR = Path(__file__).resolve().parents[1]
+RAW_DIR = ROOT_DIR / "data" / "raw" / "train_images"
+OUT_DIR = ROOT_DIR / "data" / "processed"
+
+
+def batch_preprocess(
+    input_dir: Path = RAW_DIR,
+    output_dir: Path = OUT_DIR,
+    target_size: int = 380,
+) -> dict[str, int]:
+    if target_size <= 0:
+        raise ValueError("target_size must be greater than zero.")
+    if not input_dir.is_dir():
+        raise FileNotFoundError(f"Dataset directory does not exist: {input_dir}")
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    gate = FundusQualityGate(
+        blur_threshold=100.0,
+        illumination_range=(35.0, 220.0),
+        min_contrast=25.0,
+    )
+    preprocessor = FundusPreprocessor()
+    counts = {"passed": 0, "rejected": 0, "unreadable": 0}
+    paths = sorted(path for path in input_dir.rglob("*") if path.is_file())
+
+    for image_path in paths:
+        image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+        if image is None:
+            print(f"Skipping unreadable image: {image_path}", file=sys.stderr)
+            counts["unreadable"] += 1
             continue
 
-        status = gate.evaluate(img)
-        if status["status"] == "REJECT":
-            rejected += 1
+        quality = gate.evaluate(image)
+        if quality["status"] == "REJECT":
+            counts["rejected"] += 1
+            print(
+                f"Rejected {image_path.name}: {', '.join(quality['failed_checks'])}",
+                file=sys.stderr,
+            )
             continue
 
-        enhanced = prep.enhance_clahe(img)
-        cropped = prep.crop_circular_fov(enhanced)
-        resized = cv2.resize(cropped, (target_size, target_size))
+        enhanced = preprocessor.enhance_clahe(image)
+        cropped = preprocessor.crop_circular_fov(enhanced, target_size)
+        relative_path = image_path.relative_to(input_dir)
+        destination = output_dir / relative_path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if not cv2.imwrite(str(destination), cropped):
+            raise OSError(f"Could not write processed image: {destination}")
+        counts["passed"] += 1
 
-        filename = os.path.basename(img_path)
-        cv2.imwrite(os.path.join(OUT_DIR, filename), resized)
-        passed += 1
+    print(
+        "Batch preprocessing complete | "
+        f"Passed: {counts['passed']} | "
+        f"Quality rejected: {counts['rejected']} | "
+        f"Unreadable: {counts['unreadable']}"
+    )
+    return counts
 
-    print(f"Batch Preprocessing Complete | Passed: {passed} | Rejected by Safety Gate: {rejected}")
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Quality-gate, CLAHE-enhance, and circularly crop local fundus images."
+    )
+    parser.add_argument("--input-dir", type=Path, default=RAW_DIR)
+    parser.add_argument("--output-dir", type=Path, default=OUT_DIR)
+    parser.add_argument("--target-size", type=int, default=380)
+    arguments = parser.parse_args()
+    batch_preprocess(arguments.input_dir, arguments.output_dir, arguments.target_size)
+
 
 if __name__ == "__main__":
-    batch_preprocess()
+    main()

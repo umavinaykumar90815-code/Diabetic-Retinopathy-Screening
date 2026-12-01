@@ -1,9 +1,15 @@
 # Python Environments & Cache
 venv/
 .venv/
+backend/.venv/
 __pycache__/
 *.py[cod]
 *.egg-info/
+.pytest_cache/
+.coverage
+.env
+.env.*
+!.env.example
 
 # Node & React Build Artifacts
 frontend/node_modules/
@@ -15,12 +21,16 @@ data/raw/*
 !data/raw/.gitkeep
 data/processed/*
 !data/processed/.gitkeep
+data/**/images/
+data/**/labels/
+data/**/annotations/
 *.pth
 *.pt
 *.onnx
 *.h5
 *.zip
 *.tar.gz
+*.weights
 
 # OS & Editor Files
 .DS_Store
